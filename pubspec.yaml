@@ -1,0 +1,51 @@
+name: aurora_ai
+description: "Aurora — a Material 3 Expressive AI chat client for iOS with a spring-driven keyboard reveal."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # Flutter 3.47+ ships Material as a standalone package.
+  material_ui: ^1.14.0
+
+  # Frame-by-frame keyboard tracking (CADisplayLink on iOS).
+  flutter_keyboard_controller: ^1.0.4
+
+  # Wallpaper-derived tonal palettes (Android) with a clean CorePalette API.
+  dynamic_color: ^1.7.0
+
+  # Expressive shape-morphing loading / cursor primitives.
+  m3_expressive: ^1.0.0
+
+  # Expressive typography, buttons, toolbars and shape utilities.
+  m3e_core: ^1.1.0
+
+  # Roboto Flex variable font loading.
+  google_fonts: ^6.2.0
+
+  # Low-latency UI sound effects.
+  audioplayers: ^6.7.0
+
+  # Direct tonal palette construction for wallpaper dynamic color.
+  material_color_utilities: ^0.13.0
+
+  cupertino_icons: ^1.0.8
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+
+  assets:
+    - assets/audio/
+    - assets/google_fonts/
+  # App icon master lives in assets/icon/app_icon.png (1024x1024).
+  # It is intentionally not bundled; platform icons are generated from it.

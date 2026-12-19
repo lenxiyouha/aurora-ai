@@ -1,0 +1,162 @@
+name: iOS CI & IPA
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      export_method:
+        description: '已签名 IPA 的导出方式（需先配置签名 Secrets）'
+        type: choice
+        default: 'ad-hoc'
+        options:
+          - development
+          - ad-hoc
+          - app-store-connect
+          - enterprise
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: '3.50.3'
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1. Linux 上做静态分析与单元/组件测试（秒级反馈，不消耗 macOS 分钟数）
+  # ---------------------------------------------------------------------------
+  analyze-and-test:
+    name: Analyze & Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Static analysis
+        run: flutter analyze
+
+      - name: Run tests
+        run: flutter test
+
+  # ---------------------------------------------------------------------------
+  # 2. macOS 上构建 iOS 产物：
+  #    - 始终产出一个未签名 IPA（无需任何 Secrets，可直接下载/自签重签）
+  #    - 若配置了签名 Secrets，额外产出一个已签名 IPA（见 README「签名 Secrets」）
+  # ---------------------------------------------------------------------------
+  build-ios:
+    name: Build iOS (macOS)
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      HAS_SIGNING: ${{ secrets.IOS_CERT_P12_BASE64 != '' && secrets.IOS_PROVISIONING_PROFILE_BASE64 != '' }}
+      EXPORT_METHOD: ${{ inputs.export_method || 'ad-hoc' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Flutter pub get & CocoaPods
+        run: |
+          flutter pub get
+          cd ios && pod install
+
+      - name: Build unsigned Runner.app
+        run: flutter build ios --release --no-codesign
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p dist Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -qr dist/aurora_ai-unsigned.ipa Payload
+          rm -rf Payload
+          ls -lh dist/aurora_ai-unsigned.ipa
+
+      - name: Build signed IPA
+        if: env.HAS_SIGNING == 'true'
+        env:
+          CERT_P12_BASE64: ${{ secrets.IOS_CERT_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.IOS_CERT_PASSWORD }}
+          PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          PROFILE_NAME: ${{ secrets.IOS_PROVISIONING_PROFILE_NAME }}
+          TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+          KEYCHAIN_PASSWORD: ${{ secrets.IOS_KEYCHAIN_PASSWORD }}
+        run: |
+          chmod +x .github/scripts/build_signed_ipa.sh
+          .github/scripts/build_signed_ipa.sh
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: aurora_ai-unsigned-ipa
+          path: dist/aurora_ai-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload signed IPA
+        if: env.HAS_SIGNING == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: aurora_ai-signed-ipa
+          path: dist/aurora_ai-signed.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Summary
+        run: |
+          {
+            echo "### iOS 构建产物"
+            echo ""
+            echo "- 未签名 IPA：\`aurora_ai-unsigned.ipa\`（Artifact \`aurora_ai-unsigned-ipa\`）"
+            if [ "$HAS_SIGNING" = "true" ]; then
+              echo "- 已签名 IPA：\`aurora_ai-signed.ipa\`（Artifact \`aurora_ai-signed-ipa\`，导出方式 \`${EXPORT_METHOD}\`）"
+            else
+              echo "- 已签名 IPA：未生成（未配置签名 Secrets，参见 README）"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------------
+  # 3. 推送 v* 标签时，自动创建 GitHub Release 并附上 IPA
+  # ---------------------------------------------------------------------------
+  release:
+    name: Publish Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [analyze-and-test, build-ios]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: aurora_ai-*-ipa
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -lh dist
+          gh release create "${GITHUB_REF_NAME}" dist/*.ipa \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "Aurora ${GITHUB_REF_NAME}" \
+            --generate-notes
